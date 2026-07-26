@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Okada Dash</title>
+<style>
+  :root {
+    --road: #2b2b33;
+    --lane: #f4c542;
+    --sky-top: #ff9d5c;
+    --sky-bottom: #ffe08a;
+    --accent: #e8483a;
+    --accent2: #1f9d55;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #111;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    touch-action: none;
+  }
+  #game-wrap {
+    position: relative;
+    width: 100vw; height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas {
+    display: block;
+    background: linear-gradient(180deg, var(--sky-top), var(--sky-bottom) 40%, var(--road) 40%);
+    max-width: 100%; max-height: 100%;
+    box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  #hud {
+    position: absolute; top: 16px; left: 0; right: 0;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 0 24px;
+    color: #fff;
+    font-weight: 700;
+    text-shadow: 0 2px 6px rgba(0,0,0,0.5);
+    pointer-events: none;
+    letter-spacing: 0.5px;
+  }
+  #hud .score { font-size: 22px; }
+  #hud .best { font-size: 13px; opacity: 0.8; font-weight: 500; }
+  #overlay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    flex-direction: column;
+    background: rgba(10,8,20,0.72);
+    color: #fff;
+    text-align: center;
+    padding: 24px;
+    backdrop-filter: blur(2px);
+  }
+  #overlay h1 {
+    font-size: clamp(28px, 6vw, 48px);
+    margin: 0 0 6px;
+    background: linear-gradient(90deg, #ffd54a, #ff8a3d, #ff4d6a);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  #overlay p { margin: 4px 0 20px; opacity: 0.85; font-size: 15px; max-width: 340px; }
+  #overlay .stat { font-size: 17px; margin-bottom: 4px; }
+  button.play-btn {
+    background: linear-gradient(135deg, var(--accent), #ff7040);
+    border: none; color: #fff; font-weight: 700; font-size: 18px;
+    padding: 14px 36px; border-radius: 30px; cursor: pointer;
+    box-shadow: 0 8px 24px rgba(232,72,58,0.45);
+    transition: transform 0.15s ease;
+  }
+  button.play-btn:active { transform: scale(0.95); }
+  .hint { font-size: 12px; opacity: 0.6; margin-top: 18px; }
+  #hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="game-wrap">
+  <canvas id="game" width="420" height="720"></canvas>
+  <div id="hud">
+    <div>
+      <div class="score" id="scoreDisplay">0</div>
+      <div class="best" id="bestDisplay">Best: 0</div>
+    </div>
+    <div class="score" id="fareDisplay">₵0</div>
+  </div>
+  <div id="overlay">
+    <h1>OKADA DASH</h1>
+    <p>Weave through Accra traffic, pick up fares, dodge the potholes. Tap left/right of center or use arrow keys.</p>
+    <button class="play-btn" id="playBtn">Start Ride</button>
+    <div class="hint">← → or A/D to steer · Space to start</div>
+  </div>
+</div>
+<script>
+(function(){
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const LANES = 3;
+  const roadTop = H * 0.4;
+  const roadWidth = W * 0.86;
+  const roadLeft = (W - roadWidth) / 2;
+  const laneWidth = roadWidth / LANES;
+
+  const scoreEl = document.getElementById('scoreDisplay');
+  const bestEl = document.getElementById('bestDisplay');
+  const fareEl = document.getElementById('fareDisplay');
+  const overlay = document.getElementById('overlay');
+  const playBtn = document.getElementById('playBtn');
+
+  let best = Number(localStorage.getItem('okadaBest') || 0);
+  bestEl.textContent = 'Best: ' + best;
+
+  let state = 'menu'; // menu, playing, dead
+  let player, obstacles, particles, distance, speed, fares, shake, spawnTimer, laneTargetsUsed;
+
+  function laneX(lane){ return roadLeft + laneWidth*lane + laneWidth/2; }
+
+  function resetGame(){
+    player = { lane: 1, x: laneX(1), targetX: laneX(1), y: H - 130, w: 46, h: 78, tilt: 0 };
+    obstacles = [];
+    particles = [];
+    distance = 0;
+    speed = 6;
+    fares = 0;
+    shake = 0;
+    spawnTimer = 0;
+  }
+
+  function spawnObstacle(){
+    const type = Math.random();
+    const lane = Math.floor(Math.random()*LANES);
+    if (type < 0.55) {
+      obstacles.push({ kind:'car', lane, y: -140, w: 50, h: 88, color: ['#3d6cff','#e8483a','#f4c542','#3ddc97'][Math.floor(Math.random()*4)] });
+    } else if (type < 0.8) {
+      obstacles.push({ kind:'pothole', lane, y: -60, w: 44, h: 30 });
+    } else {
+      obstacles.push({ kind:'fare', lane, y: -60, w: 30, h: 30 });
+    }
+  }
+
+  function addParticles(x,y,color,n){
+    for(let i=0;i<n;i++){
+      particles.push({x,y,vx:(Math.random()-0.5)*6,vy:(Math.random()-0.5)*6-2,life:30,color});
+    }
+  }
+
+  let keys = {};
+  window.addEventListener('keydown', e=>{
+    keys[e.key] = true;
+    if (e.key === ' ') { e.preventDefault(); if(state!=='playing') startGame(); }
+    if (e.key === 'ArrowLeft' || e.key === 'a') moveLane(-1);
+    if (e.key === 'ArrowRight' || e.key === 'd') moveLane(1);
+  });
+  window.addEventListener('keyup', e=>{ keys[e.key]=false; });
+
+  function moveLane(dir){
+    if (state!=='playing') return;
+    player.lane = Math.max(0, Math.min(LANES-1, player.lane+dir));
+    player.targetX = laneX(player.lane);
+    player.tilt = dir * 0.35;
+  }
+
+  canvas.addEventListener('pointerdown', (e)=>{
+    if (state!=='playing') { startGame(); return; }
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX - rect.left) * (W/rect.width);
+    if (cx < W/2) moveLane(-1); else moveLane(1);
+  });
+  playBtn.addEventListener('click', startGame);
+
+  function startGame(){
+    resetGame();
+    state = 'playing';
+    overlay.style.display = 'none';
+  }
+
+  function endGame(){
+    state = 'dead';
+    best = Math.max(best, Math.floor(distance/10));
+    localStorage.setItem('okadaBest', best);
+    bestEl.textContent = 'Best: ' + best;
+    document.getElementById('overlay').innerHTML = `
+      <h1>WIPEOUT</h1>
+      <div class="stat">Score: ${Math.floor(distance/10)}</div>
+      <div class="stat">Fares collected: ${fares} (₵${fares*20})</div>
+      <p>Best: ${best}</p>
+      <button class="play-btn" id="playBtn2">Ride Again</button>
+      <div class="hint">← → or A/D to steer · Space to start</div>
+    `;
+    overlay.style.display = 'flex';
+    document.getElementById('playBtn2').addEventListener('click', startGame);
+  }
+
+  function rectsOverlap(a,b){
+    return Math.abs(a.x-b.x) < (a.w+b.w)/2*0.72 && Math.abs(a.y-b.y) < (a.h+b.h)/2*0.72;
+  }
+
+  function update(){
+    if (state !== 'playing') return;
+    distance += speed;
+    speed = Math.min(16, 6 + distance/1800);
+
+    player.x += (player.targetX - player.x) * 0.22;
+    player.tilt *= 0.9;
+
+    spawnTimer -= speed;
+    if (spawnTimer <= 0) {
+      spawnObstacle();
+      spawnTimer = Math.max(28, 60 - speed*2) + Math.random()*20;
+    }
+
+    for (let i=obstacles.length-1;i>=0;i--){
+      const o = obstacles[i];
+      o.y += speed * (o.kind==='fare' ? 1 : 1);
+      const ox = laneX(o.lane);
+      const pRect = { x: player.x, y: player.y, w: player.w, h: player.h };
+      const oRect = { x: ox, y: o.y, w: o.w, h: o.h };
+      if (o.y > H + 100) { obstacles.splice(i,1); continue; }
+      if (rectsOverlap(pRect, oRect)) {
+        if (o.kind === 'fare') {
+          fares++;
+          addParticles(ox, o.y, '#ffd54a', 14);
+          obstacles.splice(i,1);
+        } else {
+          shake = 16;
+          addParticles(player.x, player.y, '#ff4d4d', 24);
+          endGame();
+          return;
+        }
+      }
+    }
+
+    for (let i=particles.length-1;i>=0;i--){
+      const p = particles[i];
+      p.x += p.vx; p.y += p.vy; p.vy += 0.15; p.life--;
+      if (p.life<=0) particles.splice(i,1);
+    }
+
+    shake *= 0.85;
+    scoreEl.textContent = Math.floor(distance/10);
+    fareEl.textContent = '₵' + fares*20;
+  }
+
+  function drawRoad(){
+    ctx.save();
+    const laneY = (distance*1.2) % 60;
+    ctx.fillStyle = '#1c1c22';
+    ctx.fillRect(roadLeft-10, roadTop, roadWidth+20, H-roadTop);
+    for (let lane=1; lane<LANES; lane++){
+      ctx.strokeStyle = 'rgba(244,197,66,0.55)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([26,22]);
+      ctx.lineDashOffset = -laneY*2;
+      ctx.beginPath();
+      ctx.moveTo(roadLeft + laneWidth*lane, roadTop);
+      ctx.lineTo(roadLeft + laneWidth*lane, H);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#f4c542';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(roadLeft-4, roadTop, roadWidth+8, H-roadTop+4);
+    ctx.restore();
+  }
+
+  function drawCar(o){
+    const x = laneX(o.lane), y = o.y;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(0, o.h/2+6, o.w/2, 8, 0,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = o.color;
+    roundRect(-o.w/2, -o.h/2, o.w, o.h, 10);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    roundRect(-o.w/2+6, -o.h/2+10, o.w-12, o.h*0.32, 6);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPothole(o){
+    const x = laneX(o.lane), y = o.y;
+    ctx.save();
+    ctx.translate(x,y);
+    ctx.fillStyle = '#0d0d10';
+    ctx.beginPath(); ctx.ellipse(0,0,o.w/2,o.h/2,0,0,Math.PI*2); ctx.fill();
+    ctx.strokeStyle = '#3a3a40'; ctx.lineWidth=3;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFare(o){
+    const x = laneX(o.lane), y = o.y;
+    const bob = Math.sin(distance*0.08 + o.lane)*4;
+    ctx.save();
+    ctx.translate(x,y+bob);
+    ctx.fillStyle = '#ffd54a';
+    ctx.beginPath(); ctx.arc(0,0,15,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#7a5b00';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('₵', 0, 1);
+    ctx.restore();
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+  }
+
+  function drawPlayer(){
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.rotate(player.tilt);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(0, player.h/2+8, player.w/2, 9, 0,0,Math.PI*2); ctx.fill();
+    // bike body
+    ctx.fillStyle = '#1f9d55';
+    roundRect(-player.w/2, -player.h/2+14, player.w, player.h-24, 12);
+    ctx.fill();
+    // rider
+    ctx.fillStyle = '#2b2b33';
+    ctx.beginPath(); ctx.arc(0, -player.h/2+8, 13, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#e8483a';
+    roundRect(-14, -player.h/2+18, 28, 30, 8);
+    ctx.fill();
+    // wheels
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.ellipse(0, player.h/2-6, 16, 8, 0,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0, -player.h/2+40, 14, 7, 0,0,Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+
+  function render(){
+    ctx.clearRect(0,0,W,H);
+    ctx.save();
+    if (shake > 0.5) {
+      ctx.translate((Math.random()-0.5)*shake, (Math.random()-0.5)*shake);
+    }
+    // sky
+    const grad = ctx.createLinearGradient(0,0,0,roadTop);
+    grad.addColorStop(0, '#ff9d5c');
+    grad.addColorStop(1, '#ffe08a');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0,0,W,roadTop);
+    // sun
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath(); ctx.arc(W*0.78, roadTop*0.4, 34, 0, Math.PI*2); ctx.fill();
+
+    drawRoad();
+
+    for (const o of obstacles) {
+      if (o.kind==='car') drawCar(o);
+      else if (o.kind==='pothole') drawPothole(o);
+      else drawFare(o);
+    }
+    drawPlayer();
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0,p.life/30);
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x,p.y,3,0,Math.PI*2); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function loop(){
+    update();
+    render();
+    requestAnimationFrame(loop);
+  }
+  resetGame();
+  loop();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kente Weaver</title>
+<style>
+  :root {
+    --bg: #16131a;
+    --panel: #211c29;
+    --ink: #f4ead8;
+    --gold: #f4c542;
+    --red: #c8362a;
+    --green: #1f8a4c;
+    --blue: #1e4fa3;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at 30% 0%, #2a2333, var(--bg));
+    color: var(--ink);
+    font-family: 'Georgia', 'Times New Roman', serif;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 28px 16px 60px;
+  }
+  h1 {
+    font-size: clamp(24px, 5vw, 36px);
+    margin: 0 0 2px;
+    letter-spacing: 1px;
+    background: linear-gradient(90deg, var(--gold), #ff9d5c, var(--red));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .sub { opacity: 0.7; font-size: 14px; margin-bottom: 22px; text-align: center; max-width: 460px; }
+  #stage {
+    display: flex; gap: 22px; flex-wrap: wrap; justify-content: center; align-items: flex-start;
+  }
+  #canvasWrap {
+    background: var(--panel);
+    padding: 18px; border-radius: 14px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+  }
+  canvas { display: block; border-radius: 6px; cursor: pointer; }
+  #controls {
+    background: var(--panel);
+    padding: 20px; border-radius: 14px;
+    width: 240px;
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    font-family: system-ui, sans-serif;
+  }
+  #controls h2 { font-family: inherit; font-size: 14px; text-transform: uppercase; letter-spacing: 1.5px; opacity: 0.65; margin: 0 0 14px; }
+  .swatches { display: grid; grid-template-columns: repeat(6,1fr); gap: 6px; margin-bottom: 18px; }
+  .swatch { width: 100%; aspect-ratio: 1; border-radius: 6px; cursor: pointer; border: 2px solid transparent; transition: transform .1s; }
+  .swatch:hover { transform: scale(1.1); }
+  .swatch.selected { border-color: #fff; box-shadow: 0 0 0 2px var(--gold); }
+  .btn {
+    width: 100%; padding: 10px; margin-bottom: 8px;
+    border: none; border-radius: 8px; font-weight: 600; font-size: 13px;
+    cursor: pointer; font-family: inherit;
+    background: #3a3345; color: var(--ink);
+    transition: background .15s;
+  }
+  .btn:hover { background: #4a4258; }
+  .btn.primary { background: linear-gradient(135deg, var(--gold), #ff9d5c); color: #2a2000; }
+  .btn.primary:hover { filter: brightness(1.08); }
+  label.field { display:block; font-size: 12px; opacity: 0.7; margin: 12px 0 4px; }
+  input[type=range] { width: 100%; }
+  .hint { font-size: 11px; opacity: 0.5; margin-top: 14px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>KENTE WEAVER</h1>
+<div class="sub">Click a cell to weave a thread. Shift-click for the alternate motif. Randomize for a fresh cloth, or export your pattern as PNG.</div>
+<div id="stage">
+  <div id="canvasWrap"><canvas id="loom" width="480" height="480"></canvas></div>
+  <div id="controls">
+    <h2>Thread Color</h2>
+    <div class="swatches" id="swatches"></div>
+    <h2>Cloth</h2>
+    <button class="btn primary" id="randomizeBtn">🎲 Randomize Cloth</button>
+    <button class="btn" id="clearBtn">Clear Loom</button>
+    <button class="btn" id="exportBtn">⬇ Export PNG</button>
+    <label class="field">Grid density</label>
+    <input type="range" id="densitySlider" min="8" max="20" step="2" value="12">
+    <div class="hint">Inspired by traditional Ghanaian kente weaving patterns — a generative toy, not a reproduction of any specific cloth.</div>
+  </div>
+</div>
+<script>
+(function(){
+  const canvas = document.getElementById('loom');
+  const ctx = canvas.getContext('2d');
+  const size = canvas.width;
+  const palette = ['#f4c542','#c8362a','#1f8a4c','#1e4fa3','#f4ead8','#2a2333','#ff9d5c','#7a2e8c','#0d5c4a','#e0913a','#8c1a3b','#c9a648'];
+  const swatchWrap = document.getElementById('swatches');
+  let selectedColor = palette[0];
+  let density = 12;
+  let cell = size/density;
+  let grid = [];
+  const motifs = ['solid','stripe','diamond','cross','zigzag'];
+
+  palette.forEach((c,i)=>{
+    const d = document.createElement('div');
+    d.className = 'swatch' + (i===0?' selected':'');
+    d.style.background = c;
+    d.addEventListener('click', ()=>{
+      document.querySelectorAll('.swatch').forEach(s=>s.classList.remove('selected'));
+      d.classList.add('selected');
+      selectedColor = c;
+    });
+    swatchWrap.appendChild(d);
+  });
+
+  function initGrid(){
+    cell = size/density;
+    grid = [];
+    for (let y=0;y<density;y++){
+      const row = [];
+      for (let x=0;x<density;x++){
+        row.push({color:null, motif:'solid'});
+      }
+      grid.push(row);
+    }
+  }
+
+  function drawMotif(x,y,c,motif){
+    const px = x*cell, py = y*cell;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(px,py,cell,cell);
+    ctx.clip();
+    ctx.fillStyle = c;
+    ctx.fillRect(px,py,cell,cell);
+    ctx.strokeStyle = 'rgba(0,0,0,0.15)';
+    const secondary = shade(c, -30);
+    ctx.fillStyle = secondary;
+    if (motif === 'stripe') {
+      for (let i=0;i<cell;i+=6){
+        ctx.fillRect(px, py+i, cell, 3);
+      }
+    } else if (motif === 'diamond') {
+      ctx.beginPath();
+      ctx.moveTo(px+cell/2, py);
+      ctx.lineTo(px+cell, py+cell/2);
+      ctx.lineTo(px+cell/2, py+cell);
+      ctx.lineTo(px, py+cell/2);
+      ctx.closePath();
+      ctx.fill();
+    } else if (motif === 'cross') {
+      ctx.fillRect(px+cell*0.4, py, cell*0.2, cell);
+      ctx.fillRect(px, py+cell*0.4, cell, cell*0.2);
+    } else if (motif === 'zigzag') {
+      ctx.beginPath();
+      ctx.moveTo(px, py+cell*0.2);
+      ctx.lineTo(px+cell*0.5, py+cell*0.8);
+      ctx.lineTo(px+cell, py+cell*0.2);
+      ctx.lineWidth = cell*0.18;
+      ctx.strokeStyle = secondary;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function shade(hex, amt){
+    const num = parseInt(hex.slice(1),16);
+    let r = (num>>16) + amt, g = ((num>>8)&0xff) + amt, b = (num&0xff) + amt;
+    r = Math.max(0,Math.min(255,r)); g = Math.max(0,Math.min(255,g)); b = Math.max(0,Math.min(255,b));
+    return '#' + (r<<16 | g<<8 | b).toString(16).padStart(6,'0');
+  }
+
+  function render(){
+    ctx.fillStyle = '#211c29';
+    ctx.fillRect(0,0,size,size);
+    for (let y=0;y<density;y++){
+      for (let x=0;x<density;x++){
+        const cellData = grid[y][x];
+        if (cellData.color) drawMotif(x,y,cellData.color,cellData.motif);
+        else {
+          ctx.strokeStyle = 'rgba(244,234,216,0.06)';
+          ctx.strokeRect(x*cell,y*cell,cell,cell);
+        }
+      }
+    }
+  }
+
+  function cellFromEvent(e){
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.clientX-rect.left) * (size/rect.width);
+    const cy = (e.clientY-rect.top) * (size/rect.height);
+    return { x: Math.floor(cx/cell), y: Math.floor(cy/cell) };
+  }
+
+  let painting = false;
+  canvas.addEventListener('pointerdown', (e)=>{
+    painting = true;
+    paint(e);
+  });
+  window.addEventListener('pointerup', ()=> painting=false);
+  canvas.addEventListener('pointermove', (e)=>{ if(painting) paint(e); });
+
+  function paint(e){
+    const {x,y} = cellFromEvent(e);
+    if (x<0||y<0||x>=density||y>=density) return;
+    const motif = e.shiftKey ? motifs[Math.floor(Math.random()*motifs.length)] : (grid[y][x].motif==='solid' ? motifs[1+Math.floor(Math.random()*4)] : grid[y][x].motif);
+    grid[y][x] = { color: selectedColor, motif: e.shiftKey ? motif : (grid[y][x].color===selectedColor ? motif : 'stripe') };
+    render();
+  }
+
+  function randomizeCloth(){
+    const bands = 2 + Math.floor(Math.random()*3);
+    const bandColors = [];
+    for (let i=0;i<bands;i++) bandColors.push(palette[Math.floor(Math.random()*palette.length)]);
+    for (let y=0;y<density;y++){
+      const bandIdx = Math.floor((y/density)*bands);
+      for (let x=0;x<density;x++){
+        const motif = motifs[1+Math.floor(Math.random()*4)];
+        const useAccent = Math.random() < 0.25;
+        grid[y][x] = {
+          color: useAccent ? palette[Math.floor(Math.random()*palette.length)] : bandColors[bandIdx],
+          motif
+        };
+      }
+    }
+    render();
+  }
+
+  document.getElementById('randomizeBtn').addEventListener('click', randomizeCloth);
+  document.getElementById('clearBtn').addEventListener('click', ()=>{ initGrid(); render(); });
+  document.getElementById('exportBtn').addEventListener('click', ()=>{
+    const link = document.createElement('a');
+    link.download = 'kente-weave.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+  });
+  document.getElementById('densitySlider').addEventListener('input', (e)=>{
+    density = Number(e.target.value);
+    initGrid();
+    render();
+  });
+
+  initGrid();
+  randomizeCloth();
+})();
+</script>
+</body>
+</html>
